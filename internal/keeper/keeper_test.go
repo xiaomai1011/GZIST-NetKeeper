@@ -18,6 +18,7 @@ type fakePortal struct {
 	reason       string
 	probes       int
 	notSubmitted bool
+	logoutErr    error
 }
 
 func (f *fakePortal) Online(context.Context) bool { return f.online }
@@ -68,6 +69,11 @@ func (f *fakePortal) Login(context.Context, string, string) (portal.Result, erro
 
 func (f *fakePortal) Logout(context.Context, string) error {
 	f.logouts++
+	if f.logoutErr != nil {
+		// A logout that failed says nothing about the session: leave the
+		// reachability flag alone so the caller cannot pretend it ended.
+		return f.logoutErr
+	}
 	f.online = false
 	return nil
 }

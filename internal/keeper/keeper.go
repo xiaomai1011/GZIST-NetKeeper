@@ -559,12 +559,19 @@ func (k *Keeper) logout(ctx context.Context) {
 		// letting a later successful probe paint over it.
 		k.update(func(s *State) {
 			s.LastError, s.Auth = "注销失败: "+err.Error(), "注销失败（登录状态未确认）"
+			// A logout has no login error code and no routing notice. An old
+			// one left here would keep showing its advice under a result it
+			// does not belong to.
+			s.RetCode, s.Notice = 0, ""
 			s.Phase, s.Online = Offline, false
 		})
 	} else {
 		k.log("已注销，自动保活暂停到下次手动登录")
 		k.update(func(s *State) {
+			// This logout is the newest fact: the previous login's code,
+			// advice and notice are stale and must not outlive it.
 			s.LastError, s.Auth = "", "已注销（用户主动注销）"
+			s.RetCode, s.Notice = 0, ""
 			s.Phase, s.Online = Offline, false
 		})
 	}

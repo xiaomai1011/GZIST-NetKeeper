@@ -73,6 +73,17 @@ func describe(st keeper.State, hasAccount bool) status {
 		return status{"正在注销…", "下次见", colAnon, art.TrayBusy}
 	case st.Phase == keeper.Checking:
 		return status{"检测中…", "正在确认网络状态", colTomori, art.TrayBusy}
+	// "The keepalive is paused" and "the logout succeeded" are different
+	// claims. A failed logout also pauses keepalive, so the pause alone must
+	// never be reported as 已注销: the title has to carry the failure and the
+	// network state, and the tray must not look healthy. The network half
+	// stays independent: it is measured, the logout result is attempted.
+	case st.Pause == keeper.PausedByLogout && st.LastError != "" && st.Online:
+		return status{"注销失败 · 网络在线", "注销未确认（网络可达不能证明会话已结束）；自动保活已暂停，点「立即登录」重新认证", colTaki, art.TrayError}
+	case st.Pause == keeper.PausedByLogout && st.LastError != "" && st.Reason == portal.ReasonPortalHijack:
+		return status{"注销失败 · 网络未认证", "注销未确认（探测显示需要重新登录）；自动保活已暂停，点「立即登录」重新认证", colTaki, art.TrayError}
+	case st.Pause == keeper.PausedByLogout && st.LastError != "":
+		return status{"注销失败 · 网络状态未知", "注销未确认（网络状态无法确认）；自动保活已暂停，点「立即登录」重新认证", colTaki, art.TrayError}
 	// A working connection and "automatic keepalive is paused because the user
 	// logged out" are two facts, not one: show both instead of letting the
 	// pause hide the network or the network hide the pause.

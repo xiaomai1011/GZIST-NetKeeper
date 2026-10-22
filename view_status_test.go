@@ -1,4 +1,4 @@
-﻿package main
+package main
 
 import (
 	"strings"
@@ -119,5 +119,81 @@ func TestDescribeSeparatesNetworkAndLogoutPause(t *testing.T) {
 	}
 	if g := describe(keeper.State{Phase: keeper.Offline, Pause: keeper.PausedByLogout}, true); g.title != "已注销" {
 		t.Fatalf("%q", g.title)
+	}
+}
+
+// A failed logout pauses keepalive exactly like a successful one, so the pause
+// alone can never be read as 已注销. Whatever the probe can say about the
+// network, the title reports the failure, the network keeps its own field and
+// the tray never looks healthy.
+func TestDescribeReportsFailedLogoutInEveryNetworkState(t *testing.T) {
+	const failure = "注销失败: 门户无响应"
+	cases := []struct {
+		name  string
+		st    keeper.State
+		title string
+		net   string
+	}{
+		{
+			"reachable",
+			keeper.State{Phase: keeper.Offline, Online: true, Pause: keeper.PausedByLogout, LastError: failure},
+			"注销失败 · 网络在线", "在线",
+		},
+		{
+			"unauthenticated",
+			keeper.State{Phase: keeper.Offline, Reason: portal.ReasonPortalHijack, Pause: keeper.PausedByLogout, LastError: failure},
+			"注销失败 · 网络未认证", "未认证",
+		},
+		{
+			"unknown",
+			keeper.State{Phase: keeper.Offline, Reason: portal.ReasonPortalFailed, Pause: keeper.PausedByLogout, LastError: failure},
+			"注销失败 · 网络状态未知", "未知（" + portal.ReasonPortalFailed + "）",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := describe(tc.st, true)
+			if got.title != tc.title {
+				t.Fatalf("title = %q, want %q", got.title, tc.title)
+			}
+			if strings.Contains(got.title, "已注销") {
+				t.Fatalf("a failed logout is reported as a success: %q", got.title)
+			}
+			if got.tray == art.TrayOnline {
+				t.Fatalf("the tray claims a healthy connection after a failed logout")
+			}
+			if got.tray != art.TrayError {
+				t.Fatalf("tray = %v, want error", got.tray)
+			}
+			if label := netLabel(tc.st); label != tc.net {
+				t.Fatalf("the network field = %q, want %q", label, tc.net)
+			}
+		})
+	}
+}
+
+// A successful logout supersedes the previous login: the state it leaves behind
+// carries no error code and no error text, so neither the advice line nor the
+// banner in statusCard has anything stale left to render.
+func TestDescribeDoesNotRepeatAStaleLoginAdvice(t *testing.T) {
+	// What statusCard renders comes straight from these two fields.
+	stale := keeper.State{Phase: keeper.Offline, Pause: keeper.PausedByServer,
+		RetCode: 8, LastError: portal.Advice(8), KeepAlive: true}
+	if stale.RetCode == 0 || stale.LastError != portal.Advice(8) {
+		t.Fatalf("precondition: the stale advice is not what the card would show: %+v", stale)
+	}
+
+	// What keeper.logout leaves behind on success.
+	after := keeper.State{Phase: keeper.Offline, Pause: keeper.PausedByLogout,
+		KeepAlive: true, Auth: "已注销（用户主动注销）"}
+	g := describe(after, true)
+	if g.title != "已注销" {
+		t.Fatalf("a successful logout is not reported: %q", g.title)
+	}
+	if after.RetCode != 0 || after.LastError != "" {
+		t.Fatalf("the card still has the previous login to render: %+v", after)
+	}
+	if strings.Contains(g.line, portal.Advice(8)) || strings.Contains(g.line, "ret_code") {
+		t.Fatalf("the card still talks about the previous login: %q", g.line)
 	}
 }

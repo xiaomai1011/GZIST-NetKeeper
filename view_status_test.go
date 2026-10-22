@@ -1,9 +1,10 @@
-package main
+﻿package main
 
 import (
 	"strings"
 	"testing"
 
+	"github.com/xiaomai1011/GZIST-NetKeeper/internal/art"
 	"github.com/xiaomai1011/GZIST-NetKeeper/internal/keeper"
 	"github.com/xiaomai1011/GZIST-NetKeeper/internal/portal"
 )
@@ -82,5 +83,41 @@ func TestNetLabel(t *testing.T) {
 				t.Fatalf("reason not shown: %q", got)
 			}
 		})
+	}
+}
+
+// A working connection and "automatic keepalive is paused because the user
+// logged out" are two independent facts. The pause must not hide the network
+// and the network must not hide the pause.
+func TestDescribeSeparatesNetworkAndLogoutPause(t *testing.T) {
+	online := keeper.State{Phase: keeper.Online, Online: true,
+		Pause: keeper.PausedByLogout, KeepAlive: true, Auth: "已注销（用户主动注销）"}
+	got := describe(online, true)
+	if !strings.Contains(got.title, "在线") || !strings.Contains(got.title, "注销") {
+		t.Fatalf("both facts belong in the title: %q", got.title)
+	}
+	if !strings.Contains(got.line, "暂停") {
+		t.Fatalf("the pause is not explained: %q", got.line)
+	}
+	if got.tray != art.TrayOffline {
+		t.Fatalf("the tray icon claims everything is fine: %v", got.tray)
+	}
+	if netLabel(online) != "在线" {
+		t.Fatalf("the network field lost the reachability: %q", netLabel(online))
+	}
+
+	// Logged out and the probe could not tell: say so.
+	unknown := keeper.State{Phase: keeper.Offline, Pause: keeper.PausedByLogout, Reason: portal.ReasonPortalFailed}
+	if g := describe(unknown, true); !strings.Contains(g.title, "未知") || !strings.Contains(g.title, "注销") {
+		t.Fatalf("%q", g.title)
+	}
+
+	// A confirmed-unauthenticated network is not an unknown one.
+	hijack := keeper.State{Phase: keeper.Offline, Pause: keeper.PausedByLogout, Reason: portal.ReasonPortalHijack}
+	if g := describe(hijack, true); g.title != "已注销" {
+		t.Fatalf("%q", g.title)
+	}
+	if g := describe(keeper.State{Phase: keeper.Offline, Pause: keeper.PausedByLogout}, true); g.title != "已注销" {
+		t.Fatalf("%q", g.title)
 	}
 }

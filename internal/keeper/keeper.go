@@ -253,7 +253,11 @@ func (k *Keeper) handle(ctx context.Context, kind cmdKind, on bool) {
 		}
 		// ... nor the submit cooldown. Phase one has no "force" entry on
 		// purpose: a button must not mean three different things at once.
-		if st.Failures > 0 && k.Now().Before(st.NextRetry) {
+		// The cooldown is judged by its own deadline, never by the failure
+		// counter: a portal-confirmed login that is only waiting for the
+		// network to route also sets NextRetry while Failures stays 0, and a
+		// click must not resubmit before that wait is over.
+		if !st.NextRetry.IsZero() && k.Now().Before(st.NextRetry) {
 			k.log("提交冷却中，暂不重试")
 			k.update(func(s *State) { s.Notice = "冷却中，请稍后再试" })
 			return
@@ -372,7 +376,11 @@ func (k *Keeper) markUnknown(reason string) {
 	}
 }
 
-// markOnline does not submit credentials or record a new login. A recovered
+// markOnline records "the network is reachable". It does not submit
+// credentials, does not clear a logout pause and does not record a new login.
+// Reachability is the only thing a probe can prove: whether this device still
+// holds a portal session, and whether the last logout worked, are different
+// questions that "the internet works" answers neither of. A recovered
 // connection clears the visible failure text but leaves the submit cooldown
 // alone: reaching the internet says nothing about the last attempt.
 func (k *Keeper) markOnline() {
@@ -381,14 +389,15 @@ func (k *Keeper) markOnline() {
 	}
 	next := k.Now().Add(k.wait())
 	k.update(func(s *State) {
-		s.Online, s.NextProbe = true, next
-		s.RetCode, s.LastError, s.Notice, s.Reason = 0, "", "", ""
+		s.Online, s.Phase, s.NextProbe, s.Reason, s.Notice = true, Online, next, "", ""
 		if s.Pause == PausedByLogout {
-			// Still logged out: the network may be up, the session is not ours.
-			s.Phase = Offline
-		} else {
-			s.Phase = Online
+			// Still logged out: the network is up, the session is not ours.
+			// Keep the pause and the result of the logout attempt — a
+			// successful probe does not disprove a failed logout — and let
+			// the UI state both facts side by side.
+			return
 		}
+		s.RetCode, s.LastError = 0, ""
 	})
 }
 
@@ -546,10 +555,18 @@ func (k *Keeper) logout(ctx context.Context) {
 	k.log("注销中…")
 	if err := k.Portal.Logout(ctx, account); err != nil {
 		k.log("注销失败: " + err.Error())
-		k.update(func(s *State) { s.LastError = "注销失败: " + err.Error() })
+		// The failed attempt is a fact of its own: keep it visible instead of
+		// letting a later successful probe paint over it.
+		k.update(func(s *State) {
+			s.LastError, s.Auth = "注销失败: "+err.Error(), "注销失败（登录状态未确认）"
+			s.Phase, s.Online = Offline, false
+		})
 	} else {
 		k.log("已注销，自动保活暂停到下次手动登录")
-		k.update(func(s *State) { s.LastError, s.Phase, s.Online = "", Offline, false })
+		k.update(func(s *State) {
+			s.LastError, s.Auth = "", "已注销（用户主动注销）"
+			s.Phase, s.Online = Offline, false
+		})
 	}
 	k.inspect(ctx, true)
 }

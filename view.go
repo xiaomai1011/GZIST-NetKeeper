@@ -73,6 +73,15 @@ func describe(st keeper.State, hasAccount bool) status {
 		return status{"正在注销…", "下次见", colAnon, art.TrayBusy}
 	case st.Phase == keeper.Checking:
 		return status{"检测中…", "正在确认网络状态", colTomori, art.TrayBusy}
+	// A working connection and "automatic keepalive is paused because the user
+	// logged out" are two facts, not one: show both instead of letting the
+	// pause hide the network or the network hide the pause.
+	case st.Pause == keeper.PausedByLogout && st.Online:
+		return status{"网络在线 · 已注销", "网络可达；自动保活已暂停（用户注销），点「立即登录」继续", colTaki, art.TrayOffline}
+	// Logged out and the probe could not tell: say so, instead of letting the
+	// pause imply a network state nobody measured.
+	case st.Pause == keeper.PausedByLogout && st.Reason != "" && st.Reason != portal.ReasonPortalHijack:
+		return status{"网络状态未知 · 已注销", "无法确认网络状态；自动保活已暂停（用户注销），点「立即登录」继续", colTaki, art.TrayError}
 	case st.Phase == keeper.Online && st.Notice != "":
 		return status{"已认证，等待生效", st.Notice, colSoyo, art.TrayBusy}
 	case st.Phase == keeper.Online:
@@ -221,7 +230,9 @@ func (m *model) statusCard(c *ui.Context, t *ui.Theme, s status) {
 			if busy {
 				star.Rotate(star.Loop("spin", 2400*time.Millisecond, ui.Linear) * 72)
 			}
-			online := m.st.Phase == keeper.Online && m.st.Notice == ""
+			// A filled star means "this device is working as intended"; a
+			// paused keepalive is not that, even when the network is up.
+			online := m.st.Phase == keeper.Online && m.st.Notice == "" && m.st.Pause == keeper.NotPaused
 			col := s.color
 			star.Draw(func(p *ui.Painter, r ui.Rect) {
 				if online || busy {
@@ -238,7 +249,7 @@ func (m *model) statusCard(c *ui.Context, t *ui.Theme, s status) {
 		if m.st.RetCode != 0 {
 			ui.Text(c, fmt.Sprintf("ret_code=%d：%s", m.st.RetCode, portal.Advice(m.st.RetCode))).
 				FontSize(12).Wrap().Padding(8, 10).Radius(8).Background(colSoyo.Alpha(0.22))
-		} else if m.st.Pause == keeper.PausedByServer && m.st.LastError != "" {
+		} else if (m.st.Pause == keeper.PausedByServer || m.st.Pause == keeper.PausedByLogout) && m.st.LastError != "" {
 			ui.Text(c, m.st.LastError).
 				FontSize(12).Wrap().Padding(8, 10).Radius(8).Background(colSoyo.Alpha(0.22))
 		}

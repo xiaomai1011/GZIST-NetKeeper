@@ -79,20 +79,20 @@ func describe(st keeper.State, hasAccount bool) status {
 	// network state, and the tray must not look healthy. The network half
 	// stays independent: it is measured, the logout result is attempted.
 	case st.Pause == keeper.PausedByLogout && st.LastError != "" && st.Online:
-		return status{"注销失败 · 网络在线", "注销未确认（网络可达不能证明会话已结束）；自动保活已暂停，点「立即登录」重新认证", colTaki, art.TrayError}
+		return status{"注销失败 · 网络在线", "注销未确认（网络可达不能证明会话已结束）；自动保活已暂停，点「" + loginButton(st) + "」恢复自动保活（网络可达时不会重复提交认证）", colTaki, art.TrayError}
 	case st.Pause == keeper.PausedByLogout && st.LastError != "" && st.Reason == portal.ReasonPortalHijack:
-		return status{"注销失败 · 网络未认证", "注销未确认（探测显示需要重新登录）；自动保活已暂停，点「立即登录」重新认证", colTaki, art.TrayError}
+		return status{"注销失败 · 网络未认证", "注销未确认（探测显示需要重新登录）；自动保活已暂停，点「" + loginButton(st) + "」重新认证", colTaki, art.TrayError}
 	case st.Pause == keeper.PausedByLogout && st.LastError != "":
-		return status{"注销失败 · 网络状态未知", "注销未确认（网络状态无法确认）；自动保活已暂停，点「立即登录」重新认证", colTaki, art.TrayError}
+		return status{"注销失败 · 网络状态未知", "注销未确认（网络状态无法确认）；自动保活已暂停，点「" + loginButton(st) + "」恢复自动保活", colTaki, art.TrayError}
 	// A working connection and "automatic keepalive is paused because the user
 	// logged out" are two facts, not one: show both instead of letting the
 	// pause hide the network or the network hide the pause.
 	case st.Pause == keeper.PausedByLogout && st.Online:
-		return status{"网络在线 · 已注销", "网络可达；自动保活已暂停（用户注销），点「立即登录」继续", colTaki, art.TrayOffline}
+		return status{"网络在线 · 已注销", "网络可达；自动保活已暂停（用户注销），点「" + loginButton(st) + "」恢复自动保活", colTaki, art.TrayOffline}
 	// Logged out and the probe could not tell: say so, instead of letting the
 	// pause imply a network state nobody measured.
 	case st.Pause == keeper.PausedByLogout && st.Reason != "" && st.Reason != portal.ReasonPortalHijack:
-		return status{"网络状态未知 · 已注销", "无法确认网络状态；自动保活已暂停（用户注销），点「立即登录」继续", colTaki, art.TrayError}
+		return status{"网络状态未知 · 已注销", "无法确认网络状态；自动保活已暂停（用户注销），点「" + loginButton(st) + "」恢复自动保活", colTaki, art.TrayError}
 	case st.Phase == keeper.Online && st.Notice != "":
 		return status{"已认证，等待生效", st.Notice, colSoyo, art.TrayBusy}
 	case st.Phase == keeper.Online:
@@ -100,9 +100,9 @@ func describe(st keeper.State, hasAccount bool) status {
 	case !hasAccount || st.Phase == keeper.NoAccount:
 		return status{"还没有登记账号", "填好学号和密码，一起组乐队吧！", colRana, art.TrayOffline}
 	case st.Pause == keeper.PausedByServer:
-		return status{"已暂停自动重试", "服务器拒绝了登录，按下面的提示处理后点「立即登录」", colSoyo, art.TrayError}
+		return status{"已暂停自动重试", "服务器拒绝了登录，按下面的提示处理后点「" + loginButton(st) + "」", colSoyo, art.TrayError}
 	case st.Pause == keeper.PausedByLogout:
-		return status{"已注销", "自动保活已暂停，点「立即登录」继续", colTaki, art.TrayOffline}
+		return status{"已注销", "自动保活已暂停，点「" + loginButton(st) + "」继续", colTaki, art.TrayOffline}
 	case !st.KeepAlive:
 		return status{"离线", "自动保活已关闭", colTaki, art.TrayOffline}
 	case st.Reason == portal.ReasonPortalHijack:
@@ -437,15 +437,29 @@ func (m *model) footer(c *ui.Context, t *ui.Theme) {
 	})
 }
 
-// netUnknown reports a state that is genuinely undetermined: not offline by
+// networkUnknown reports a state that is genuinely undetermined: not offline by
 // evidence, not online either. Only then is a confirmation needed before the
 // manual path submits a password.
-func (m *model) netUnknown() bool {
-	if m.st.Online || m.st.Phase == keeper.Online || m.st.Busy() {
+func networkUnknown(st keeper.State) bool {
+	if st.Online || st.Phase == keeper.Online || st.Busy() {
 		return false
 	}
-	return m.st.Reason != "" && m.st.Reason != portal.ReasonPortalHijack
+	return st.Reason != "" && st.Reason != portal.ReasonPortalHijack
 }
+
+// loginButton is the label of the button that is really on screen for this
+// state: with the network state unknown the row shows 「强制登录」 behind a
+// confirmation, otherwise 「立即登录」. Every advice line takes its label from
+// here, so a hint can never send the user looking for a button that is not
+// there.
+func loginButton(st keeper.State) string {
+	if networkUnknown(st) {
+		return "强制登录"
+	}
+	return "立即登录"
+}
+
+func (m *model) netUnknown() bool { return networkUnknown(m.st) }
 
 // netLabel is the network half of the two independent status fields.
 func netLabel(st keeper.State) string {

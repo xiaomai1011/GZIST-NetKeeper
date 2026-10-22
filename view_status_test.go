@@ -197,3 +197,56 @@ func TestDescribeDoesNotRepeatAStaleLoginAdvice(t *testing.T) {
 		t.Fatalf("the card still talks about the previous login: %q", g.line)
 	}
 }
+
+// A hint may only name a button that is on screen for that state: the row shows
+// 「强制登录」 while the network state is unknown and 「立即登录」 otherwise. And a
+// reachable network must not be told to authenticate again — the click there only
+// resumes keepalive.
+func TestAdviceNamesTheButtonThatIsActuallyShown(t *testing.T) {
+	const (
+		immediate = "「立即登录」"
+		forced    = "「强制登录」"
+	)
+	cases := []struct {
+		name string
+		st   keeper.State
+		want string
+	}{
+		{"logout failed, network online", keeper.State{Phase: keeper.Offline, Online: true, Pause: keeper.PausedByLogout, LastError: "注销失败: 门户无响应"}, immediate},
+		{"logout failed, network unauthenticated", keeper.State{Phase: keeper.Offline, Reason: portal.ReasonPortalHijack, Pause: keeper.PausedByLogout, LastError: "注销失败: 门户无响应"}, immediate},
+		{"logout failed, network unknown", keeper.State{Phase: keeper.Offline, Reason: portal.ReasonPortalFailed, Pause: keeper.PausedByLogout, LastError: "注销失败: 门户无响应"}, forced},
+		{"logged out, network online", keeper.State{Phase: keeper.Offline, Online: true, Pause: keeper.PausedByLogout, KeepAlive: true}, immediate},
+		{"logged out, network unknown", keeper.State{Phase: keeper.Offline, Reason: portal.ReasonPortalFailed, Pause: keeper.PausedByLogout}, forced},
+	}
+	for _, c := range cases {
+		got := describe(c.st, true)
+		if !strings.Contains(got.line, c.want) {
+			t.Fatalf("%s: hint %q must name the button that is on screen %s", c.name, got.line, c.want)
+		}
+		other := immediate
+		if c.want == immediate {
+			other = forced
+		}
+		if strings.Contains(got.line, other) {
+			t.Fatalf("%s: hint %q names a button that is not on screen (%s)", c.name, got.line, other)
+		}
+	}
+
+	// A reachable network is not a reason to authenticate again.
+	for _, st := range []keeper.State{
+		{Phase: keeper.Offline, Online: true, Pause: keeper.PausedByLogout, LastError: "注销失败: 门户无响应"},
+		{Phase: keeper.Offline, Online: true, Pause: keeper.PausedByLogout},
+	} {
+		if got := describe(st, true); strings.Contains(got.line, "重新认证") {
+			t.Fatalf("an online network was told to authenticate again: %q", got.line)
+		}
+	}
+
+	// The label helper agrees with the login row itself.
+	if loginButton(keeper.State{Phase: keeper.Offline, Online: true}) != "立即登录" {
+		t.Fatalf("a reachable network must show 立即登录")
+	}
+	if loginButton(keeper.State{Phase: keeper.Offline, Reason: portal.ReasonPortalFailed}) != "强制登录" {
+		t.Fatalf("an unknown network must show 强制登录")
+	}
+}

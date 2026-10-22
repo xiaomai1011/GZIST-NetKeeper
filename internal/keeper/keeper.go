@@ -247,7 +247,7 @@ func (k *Keeper) handle(ctx context.Context, kind cmdKind, on bool) {
 		st := k.State()
 		// A plain click never overrides a credential block ...
 		if st.CredentialBlock {
-			k.log("密码错误已阻断：请先在「账号」中修改密码，或用「重试此凭据」确认")
+			k.log("密码错误已阻断：请先在界面「账号」里修改密码并保存，本次未提交登录")
 			k.update(func(s *State) { s.Notice = "密码错误已阻断，未提交" })
 			return
 		}

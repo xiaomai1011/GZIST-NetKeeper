@@ -34,6 +34,7 @@ type actions struct {
 	Restart      func()
 	OpenLogs     func()
 	CopyLogs     func() // copies the log with personal data masked
+	Redraw       func()
 }
 
 // model is everything the main window shows. It is only touched on the
@@ -53,6 +54,7 @@ type model struct {
 	logScroll   ui.ScrollState
 	update      string // version ready to install
 	version     string
+	forceArmed  bool // "network state unknown, try anyway" was clicked once
 	act         actions
 }
 
@@ -71,6 +73,26 @@ func describe(st keeper.State, hasAccount bool) status {
 		return status{"正在注销…", "下次见", colAnon, art.TrayBusy}
 	case st.Phase == keeper.Checking:
 		return status{"检测中…", "正在确认网络状态", colTomori, art.TrayBusy}
+	// "The keepalive is paused" and "the logout succeeded" are different
+	// claims. A failed logout also pauses keepalive, so the pause alone must
+	// never be reported as 已注销: the title has to carry the failure and the
+	// network state, and the tray must not look healthy. The network half
+	// stays independent: it is measured, the logout result is attempted.
+	case st.Pause == keeper.PausedByLogout && st.LastError != "" && st.Online:
+		return status{"注销失败 · 网络在线", "注销未确认（网络可达不能证明会话已结束）；自动保活已暂停，点「" + loginButton(st) + "」恢复自动保活（网络可达时不会重复提交认证）", colTaki, art.TrayError}
+	case st.Pause == keeper.PausedByLogout && st.LastError != "" && st.Reason == portal.ReasonPortalHijack:
+		return status{"注销失败 · 网络未认证", "注销未确认（探测显示需要重新登录）；自动保活已暂停，点「" + loginButton(st) + "」重新认证", colTaki, art.TrayError}
+	case st.Pause == keeper.PausedByLogout && st.LastError != "":
+		return status{"注销失败 · 网络状态未知", "注销未确认（网络状态无法确认）；自动保活已暂停，点「" + loginButton(st) + "」恢复自动保活", colTaki, art.TrayError}
+	// A working connection and "automatic keepalive is paused because the user
+	// logged out" are two facts, not one: show both instead of letting the
+	// pause hide the network or the network hide the pause.
+	case st.Pause == keeper.PausedByLogout && st.Online:
+		return status{"网络在线 · 已注销", "网络可达；自动保活已暂停（用户注销），点「" + loginButton(st) + "」恢复自动保活", colTaki, art.TrayOffline}
+	// Logged out and the probe could not tell: say so, instead of letting the
+	// pause imply a network state nobody measured.
+	case st.Pause == keeper.PausedByLogout && st.Reason != "" && st.Reason != portal.ReasonPortalHijack:
+		return status{"网络状态未知 · 已注销", "无法确认网络状态；自动保活已暂停（用户注销），点「" + loginButton(st) + "」恢复自动保活", colTaki, art.TrayError}
 	case st.Phase == keeper.Online && st.Notice != "":
 		return status{"已认证，等待生效", st.Notice, colSoyo, art.TrayBusy}
 	case st.Phase == keeper.Online:
@@ -78,11 +100,15 @@ func describe(st keeper.State, hasAccount bool) status {
 	case !hasAccount || st.Phase == keeper.NoAccount:
 		return status{"还没有登记账号", "填好学号和密码，一起组乐队吧！", colRana, art.TrayOffline}
 	case st.Pause == keeper.PausedByServer:
-		return status{"已暂停自动重试", "服务器拒绝了登录，按下面的提示处理后点「立即登录」", colSoyo, art.TrayError}
+		return status{"已暂停自动重试", "服务器拒绝了登录，按下面的提示处理后点「" + loginButton(st) + "」", colSoyo, art.TrayError}
 	case st.Pause == keeper.PausedByLogout:
-		return status{"已注销", "自动保活已暂停，点「立即登录」继续", colTaki, art.TrayOffline}
+		return status{"已注销", "自动保活已暂停，点「" + loginButton(st) + "」继续", colTaki, art.TrayOffline}
 	case !st.KeepAlive:
 		return status{"离线", "自动保活已关闭", colTaki, art.TrayOffline}
+	case st.Reason == portal.ReasonPortalHijack:
+		return status{"未认证", "已确认需要登录，正在尝试认证", colSoyo, art.TrayOffline}
+	case st.Reason != "" && !st.Online:
+		return status{"网络异常", "无法确认网络状态，未提交认证", colSoyo, art.TrayError}
 	case st.LastError != "":
 		return status{"离线", "迷子中… " + st.LastError, colTaki, art.TrayError}
 	default:
@@ -215,7 +241,9 @@ func (m *model) statusCard(c *ui.Context, t *ui.Theme, s status) {
 			if busy {
 				star.Rotate(star.Loop("spin", 2400*time.Millisecond, ui.Linear) * 72)
 			}
-			online := m.st.Phase == keeper.Online && m.st.Notice == ""
+			// A filled star means "this device is working as intended"; a
+			// paused keepalive is not that, even when the network is up.
+			online := m.st.Phase == keeper.Online && m.st.Notice == "" && m.st.Pause == keeper.NotPaused
 			col := s.color
 			star.Draw(func(p *ui.Painter, r ui.Rect) {
 				if online || busy {
@@ -232,7 +260,7 @@ func (m *model) statusCard(c *ui.Context, t *ui.Theme, s status) {
 		if m.st.RetCode != 0 {
 			ui.Text(c, fmt.Sprintf("ret_code=%d：%s", m.st.RetCode, portal.Advice(m.st.RetCode))).
 				FontSize(12).Wrap().Padding(8, 10).Radius(8).Background(colSoyo.Alpha(0.22))
-		} else if m.st.Pause == keeper.PausedByServer && m.st.LastError != "" {
+		} else if (m.st.Pause == keeper.PausedByServer || m.st.Pause == keeper.PausedByLogout) && m.st.LastError != "" {
 			ui.Text(c, m.st.LastError).
 				FontSize(12).Wrap().Padding(8, 10).Radius(8).Background(colSoyo.Alpha(0.22))
 		}
@@ -241,6 +269,8 @@ func (m *model) statusCard(c *ui.Context, t *ui.Theme, s status) {
 				ui.Text(c, k).FontSize(12).TextColor(t.TextMuted)
 				ui.Text(c, v).FontSize(12).Selectable()
 			}
+			kv("网络", netLabel(m.st))
+			kv("本次认证", dash(m.st.Auth))
 			kv("IP", dash(m.nic.IP))
 			kv("MAC", dash(portal.DashedMAC(m.nic.MAC)))
 			last := "—"
@@ -249,16 +279,42 @@ func (m *model) statusCard(c *ui.Context, t *ui.Theme, s status) {
 			}
 			kv("上次登录", last)
 		})
+		if m.netUnknown() {
+			ui.Text(c, "网络状态无法确认：强制登录会直接向认证服务器提交一次密码，通常不必这么做。").
+				FontSize(12).Wrap().TextColor(t.TextMuted)
+		}
 		ui.Row(c).Gap(8).Children(func() {
 			busy := m.st.Busy()
-			if ui.PrimaryButton(c, "立即登录").Grow(1).Disabled(busy || m.saved == "").Clicked() {
-				m.act.Login()
+			switch {
+			case m.netUnknown() && m.forceArmed:
+				if ui.PrimaryButton(c, "确认提交").Grow(1).Disabled(busy || m.saved == "").Clicked() {
+					m.forceArmed = false
+					m.act.Login()
+				}
+				if ui.Button(c, "取消").Grow(1).Clicked() {
+					m.forceArmed = false
+					m.act.Redraw()
+				}
+			case m.netUnknown():
+				if ui.PrimaryButton(c, "强制登录").Grow(1).Disabled(busy || m.saved == "").Clicked() {
+					// Ask before submitting: one click must not mean three things.
+					m.forceArmed = true
+					m.act.Redraw()
+				}
+			default:
+				if ui.PrimaryButton(c, "立即登录").Grow(1).Disabled(busy || m.saved == "").Clicked() {
+					m.act.Login()
+				}
 			}
-			if ui.Button(c, "注销").Grow(1).Disabled(busy || m.saved == "").Clicked() {
-				m.act.Logout()
-			}
-			if ui.Button(c, "诊断").Grow(1).Clicked() {
-				m.act.Diagnose()
+			// While the confirmation is on screen the row holds only those two
+			// buttons: four in a row would be neither readable nor safe.
+			if !m.forceArmed {
+				if ui.Button(c, "注销").Grow(1).Disabled(busy || m.saved == "").Clicked() {
+					m.act.Logout()
+				}
+				if ui.Button(c, "诊断").Grow(1).Clicked() {
+					m.act.Diagnose()
+				}
 			}
 		})
 	})
@@ -379,4 +435,41 @@ func (m *model) footer(c *ui.Context, t *ui.Theme) {
 		}
 		ui.Text(c, "it's MyGO!!!!!  ·  v"+m.version).FontSize(11).TextColor(t.TextMuted)
 	})
+}
+
+// networkUnknown reports a state that is genuinely undetermined: not offline by
+// evidence, not online either. Only then is a confirmation needed before the
+// manual path submits a password.
+func networkUnknown(st keeper.State) bool {
+	if st.Online || st.Phase == keeper.Online || st.Busy() {
+		return false
+	}
+	return st.Reason != "" && st.Reason != portal.ReasonPortalHijack
+}
+
+// loginButton is the label of the button that is really on screen for this
+// state: with the network state unknown the row shows 「强制登录」 behind a
+// confirmation, otherwise 「立即登录」. Every advice line takes its label from
+// here, so a hint can never send the user looking for a button that is not
+// there.
+func loginButton(st keeper.State) string {
+	if networkUnknown(st) {
+		return "强制登录"
+	}
+	return "立即登录"
+}
+
+func (m *model) netUnknown() bool { return networkUnknown(m.st) }
+
+// netLabel is the network half of the two independent status fields.
+func netLabel(st keeper.State) string {
+	switch {
+	case st.Online || st.Phase == keeper.Online:
+		return "在线"
+	case st.Reason == portal.ReasonPortalHijack:
+		return "未认证"
+	case st.Reason != "":
+		return "未知（" + st.Reason + "）"
+	}
+	return "—"
 }
